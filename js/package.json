@@ -1,0 +1,13 @@
+{
+  "name": "go-ivm-bundle",
+  "private": true,
+  "type": "module",
+  "description": "Builds the db-ivm runtime bundle that the go-ivm Go package embeds.",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "@tanstack/db-ivm": "1.0.0-rc.1.7",
+    "esbuild": "0.25.12"
+  }
+}
