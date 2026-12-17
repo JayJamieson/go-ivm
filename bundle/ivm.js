@@ -1813,12 +1813,16 @@
           const gk = key !== null && typeof key === "object" ? JSON.stringify(key) : key;
           let g = this.#groups.get(gk);
           if (g === void 0) {
-            g = { key: gk, n: 0, sums: new Array(nf).fill(0), out: null };
+            g = { key: gk, n: 0, sums: Array.from({ length: nf }, () => []), out: null };
             this.#groups.set(gk, g);
           }
           g.n += mult;
           const sums = g.sums;
-          for (let i = 0; i < nf; i++) sums[i] += mult * fns[i](row);
+          for (let i = 0; i < nf; i++) {
+            const x = mult * fns[i](row);
+            if (!Number.isFinite(x)) throw new TypeError(`sumBy: field ${this.#names[i]} gave ${fns[i](row)}, not a finite number`);
+            addExact(sums[i], x);
+          }
           touched.add(g);
         }
       }
@@ -1829,7 +1833,7 @@
         if (g.out !== null) out.push([g.out, -1]);
         if (g.n > 0) {
           const v = {};
-          for (let i = 0; i < nf; i++) v[names[i]] = g.sums[i];
+          for (let i = 0; i < nf; i++) v[names[i]] = roundExact(g.sums[i]);
           g.out = [g.key, v];
           out.push([g.out, 1]);
         } else {
@@ -1840,6 +1844,42 @@
       this.output.sendData(new MultiSet(out));
     }
   };
+  function addExact(p, x) {
+    let i = 0;
+    for (let j = 0; j < p.length; j++) {
+      let y = p[j];
+      if (Math.abs(x) < Math.abs(y)) {
+        const t = x;
+        x = y;
+        y = t;
+      }
+      const hi = x + y;
+      const lo = y - (hi - x);
+      if (lo !== 0) p[i++] = lo;
+      x = hi;
+    }
+    p.length = i;
+    p.push(x);
+  }
+  function roundExact(p) {
+    let n = p.length;
+    if (n === 0) return 0;
+    let hi = p[--n];
+    let lo = 0;
+    while (n > 0) {
+      const x = hi;
+      const y = p[--n];
+      hi = x + y;
+      lo = y - (hi - x);
+      if (lo !== 0) break;
+    }
+    if (n > 0 && (lo < 0 && p[n - 1] < 0 || lo > 0 && p[n - 1] > 0)) {
+      const y = lo * 2;
+      const x = hi + y;
+      if (y === x - hi) hi = x;
+    }
+    return hi === 0 ? 0 : hi;
+  }
   function sumBy(keyFn, fields) {
     if (typeof keyFn !== "function") throw new TypeError("sumBy: keyFn must be a function");
     if (fields === null || typeof fields !== "object") throw new TypeError("sumBy: fields must be an object of functions");

@@ -49,9 +49,10 @@ type Options struct {
 	// other modules continue. Zero means 5 s; a negative value disables the limit.
 	StepTimeout time.Duration
 
-	// HydrateTimeout bounds the initial load of a module at registration, on top of the
-	// Register context. Zero means no limit beyond the context.
-	HydrateTimeout time.Duration
+	// RegisterTimeout bounds registering a module (loading, defining and hydrating it), on
+	// top of the Register or Replace context; on start it bounds each stored module's
+	// rebuild. Zero means no limit beyond the context.
+	RegisterTimeout time.Duration
 
 	// Logger receives console output from view modules and engine notices.
 	// Nil means slog.Default().

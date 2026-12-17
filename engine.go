@@ -447,6 +447,11 @@ func (e *Engine) install(ctx context.Context, rec ModuleRecord, src *Module, rep
 	if src == nil {
 		root = nil
 	}
+	if e.opts.RegisterTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, e.opts.RegisterTimeout)
+		defer cancel()
+	}
 	l := newModuleLoad(label, root)
 	for p, code := range rec.Files {
 		l.files[p] = code
@@ -535,14 +540,8 @@ func (e *Engine) install(ctx context.Context, rec ModuleRecord, src *Module, rep
 	}
 
 	// Hydrate: every current source row, as one batch.
-	hctx := ctx
-	if e.opts.HydrateTimeout > 0 {
-		var cancel context.CancelFunc
-		hctx, cancel = context.WithTimeout(ctx, e.opts.HydrateTimeout)
-		defer cancel()
-	}
 	t0 := time.Now()
-	out, err := e.vm.call(hctx, "hydrate", m.jsID)
+	out, err := e.vm.call(ctx, "hydrate", m.jsID)
 	var es []entry
 	if err == nil {
 		es, err = decodeEntries(out)
