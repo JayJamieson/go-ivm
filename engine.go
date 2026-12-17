@@ -604,10 +604,10 @@ func (e *Engine) install(ctx context.Context, rec ModuleRecord, src *Module, rep
 		if old.jsID != "" {
 			e.vm.call(context.Background(), "drop", old.jsID)
 		}
-		e.order = slices.DeleteFunc(e.order, func(s string) bool { return s == id })
+	} else {
+		e.order = append(e.order, id) // a replacement keeps its place in the step order
 	}
 	e.modules[id] = m
-	e.order = append(e.order, id)
 	res := info
 	return &res, nil
 }
