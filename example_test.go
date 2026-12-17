@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"log"
 
-	ivm "github.com/jay/go-ivm"
+	ivm "github.com/JayJamieson/go-ivm"
 )
 
 const revenueView = `

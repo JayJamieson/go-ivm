@@ -13,9 +13,9 @@ import (
 	_ "modernc.org/sqlite" // pure-Go SQLite driver "sqlite"
 )
 
-// Store persists what an engine needs to rebuild itself: the current row per source key,
-// the stream offset and the module registry. Views are never stored; they are rebuilt from
-// the rows. An engine calls a Store from its own goroutine only.
+// Store persists what an engine needs to rebuild itself: the current row for each source
+// key, the stream offset and the module registry. Views aren't stored. They're rebuilt from
+// the rows on start. An engine only calls its Store from the engine goroutine.
 type Store interface {
 	// Open prepares the store for these sources.
 	Open(ctx context.Context, sources []string) error
@@ -41,8 +41,8 @@ type StoredChange struct {
 	Row    []byte
 }
 
-// ModuleRecord is a registered module as a [Store] persists it: every file the module
-// loaded, by path, so a restart rebuilds exactly the registered code.
+// ModuleRecord is a registered module as a [Store] persists it. It includes every file the
+// module loaded, so a restart rebuilds exactly the code that was registered.
 type ModuleRecord struct {
 	ID         string            `json:"id"`
 	Entry      string            `json:"entry"`
@@ -50,12 +50,12 @@ type ModuleRecord struct {
 	Files      map[string]string `json:"files"`
 }
 
-// SQLiteStore returns a [Store] in the SQLite database at path (pure Go; no cgo). It uses WAL
-// with synchronous=NORMAL: a committed batch survives a process crash, and an OS crash loses
-// at most the last few batches, never consistency.
+// SQLiteStore returns a [Store] backed by the SQLite database at path, using the pure-Go
+// modernc.org/sqlite driver. It runs in WAL mode with synchronous=NORMAL, so a committed
+// batch survives a process crash and an OS crash can only lose the last few batches.
 //
-// Tables: one per source ("source_<name>": key, row), sync_state (offset per stream) and
-// modules (id, entry, files).
+// It creates a table per source (source_<name>), sync_state for the offset and modules for
+// the registry.
 func SQLiteStore(path string) Store { return &sqliteStore{path: path} }
 
 type sqliteStore struct {
@@ -75,7 +75,7 @@ func (s *sqliteStore) Open(ctx context.Context, sources []string) error {
 	if err != nil {
 		return err
 	}
-	// One connection: writes are serialized anyway, and it keeps prepared state simple.
+	// Writes are serialized anyway, and a single connection keeps things simple.
 	db.SetMaxOpenConns(1)
 	stmts := []string{
 		`CREATE TABLE IF NOT EXISTS sync_state (stream TEXT PRIMARY KEY, "offset" TEXT NOT NULL) WITHOUT ROWID`,
@@ -195,7 +195,7 @@ func (s *sqliteStore) Modules(ctx context.Context) ([]ModuleRecord, error) {
 	return out, rows.Err()
 }
 
-// PutModule keeps a replaced module's position in the registration order.
+// PutModule keeps a replaced module in its original position in the registration order.
 func (s *sqliteStore) PutModule(ctx context.Context, rec ModuleRecord) error {
 	files, err := json.Marshal(rec.Files)
 	if err != nil {

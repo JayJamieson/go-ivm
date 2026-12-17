@@ -12,15 +12,15 @@ import (
 	"time"
 )
 
-// The scenario workload (ported from the gojs research harness): a service keeps three live
-// views over customers and orders, updated from a change stream (CDC).
+// The scenario workload from the original prototype: three live views over customers and
+// orders, kept up to date from a CDC stream.
 //
 //	byRegion: revenue and order count per region (orders that are not cancelled)
 //	top10:    the ten customers with the most revenue
 //	byStatus: order count per status
 //
-// The change mix is 70% order updates, 25% new orders and 5% new customers. Views are checked
-// against a from-scratch recomputation.
+// Changes are 70% order updates, 25% new orders and 5% new customers. The views are checked
+// against a full recomputation.
 
 var (
 	regions  = []string{"NZ", "AU", "US", "UK", "CA", "DE", "JP", "SG"}
@@ -45,7 +45,7 @@ type scenario struct {
 	nextOff   int
 }
 
-// rand is the harness's PRNG (mulberry32), so data matches the research runs.
+// rand is mulberry32, the PRNG the prototype used, so the generated data matches.
 func (s *scenario) rand() float64 {
 	s.seed += 0x6d2b79f5
 	t := (s.seed ^ (s.seed >> 15)) * (1 | s.seed)
@@ -137,7 +137,7 @@ type regionTotals struct {
 	Orders  int     `json:"orders"`
 }
 
-// check compares the engine's outputs of module id with a recomputation from scratch.
+// check compares module id's outputs with a full recomputation.
 func (s *scenario) check(t testing.TB, eng *Engine, id string) {
 	t.Helper()
 	ctx := context.Background()
@@ -245,8 +245,8 @@ func must(t testing.TB, err error) {
 
 var scenarioSources = []Source{{Name: "orders", Key: "id"}, {Name: "customers", Key: "id"}}
 
-// TestScenario runs the workload through each pipeline: hydrate, single changes, then
-// batches, checking the views against a recomputation after each phase.
+// TestScenario runs the workload through each pipeline (hydrate, single changes, then
+// batches) and checks the views after each phase.
 func TestScenario(t *testing.T) {
 	ctx := context.Background()
 	s := newScenario(1000, 10_000)
@@ -272,7 +272,7 @@ func TestScenario(t *testing.T) {
 	for _, p := range pipelines {
 		s.check(t, eng, p)
 	}
-	// Every pipeline computes the same views.
+	// The pipelines should agree with each other too.
 	for _, out := range []string{"byRegion", "byStatus"} {
 		a, _ := eng.Snapshot(ctx, "groupby/"+out)
 		b, _ := eng.Snapshot(ctx, "groupby_keyed/"+out)

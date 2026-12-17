@@ -1,4 +1,4 @@
-module github.com/jay/go-ivm
+module github.com/JayJamieson/go-ivm
 
 go 1.27
 

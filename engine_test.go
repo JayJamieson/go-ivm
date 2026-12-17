@@ -37,7 +37,7 @@ func (w testWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// countView counts orders per status; small and fast for lifecycle tests.
+// countView counts orders per status. It's small and quick, for lifecycle tests.
 const countView = `
 import { sumBy } from "ivm"
 export default ({ source }) => ({
@@ -79,7 +79,7 @@ export default ({ source }) => ({ orders: source("orders") })`})
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
-	// Invalid changes are rejected before anything is applied.
+	// A batch with any invalid change is rejected as a whole.
 	for _, c := range []Change{
 		Upsert("orders", `{"status":"no key"}`),
 		Upsert("orders", `{"id":true}`),
@@ -113,8 +113,8 @@ func TestKeyString(t *testing.T) {
 	}
 }
 
-// TestRuntimeLifecycle registers, replaces and unregisters modules while other goroutines
-// apply batches, and checks every view against a recomputation at the end.
+// TestRuntimeLifecycle registers, replaces and unregisters modules while batches are being
+// applied, then checks the views.
 func TestRuntimeLifecycle(t *testing.T) {
 	ctx := context.Background()
 	s := newScenario(300, 3000)
@@ -125,7 +125,7 @@ func TestRuntimeLifecycle(t *testing.T) {
 	sub, err := eng.Subscribe("a/byStatus", SubscribeOptions{Buffer: 10000, Snapshot: true})
 	must(t, err)
 
-	// The scenario generator is not safe for concurrent use: one goroutine applies.
+	// The scenario generator isn't safe for concurrent use, so only one goroutine applies.
 	stop := make(chan struct{})
 	applied := make(chan error, 1)
 	go func() {
@@ -199,8 +199,8 @@ func TestRuntimeLifecycle(t *testing.T) {
 		t.Errorf("module a: %+v", info)
 	}
 
-	// The subscriber's view, built from its events, matches the final snapshot: Reset after
-	// each replacement, Changes in between.
+	// Rebuilding the output from the events (a Reset after each replace, Changes in between)
+	// should give the final snapshot.
 	view := map[string]string{}
 	resets := 0
 	for done := false; !done; {
@@ -287,7 +287,7 @@ export default function top({ source }: { source: (name: string) => any }) {
 		t.Errorf("Apply after Close: %v", err)
 	}
 
-	// The views root is gone: the stored files are enough.
+	// No ViewsRoot this time. The stored files should be enough.
 	eng2, err := New(ctx, Options{Sources: scenarioSources, Store: SQLiteStore(db)})
 	must(t, err)
 	defer eng2.Close()
@@ -310,7 +310,7 @@ export default function top({ source }: { source: (name: string) => any }) {
 			}
 		}
 	}
-	// It keeps going from the stored state.
+	// More changes should apply cleanly on top of the restored state.
 	must(t, eng2.Apply(ctx, s.batch(100)))
 	sn, err := eng2.Snapshot(ctx, "counts/byStatus")
 	must(t, err)
@@ -325,8 +325,8 @@ export default function top({ source }: { source: (name: string) => any }) {
 	}
 }
 
-// sameRows compares rows by content and order, ignoring fractional-index labels, which a
-// rebuild assigns afresh.
+// sameRows compares rows by content and order. It ignores fractional-index labels, since a
+// rebuild assigns new ones.
 func sameRows(a, b []Row) error {
 	if len(a) != len(b) {
 		return fmt.Errorf("%d rows vs %d", len(a), len(b))
@@ -394,7 +394,7 @@ func TestModuleErrors(t *testing.T) {
 			}
 		})
 	}
-	// A failed registration leaves nothing behind, and the engine still works.
+	// Failed registrations shouldn't leave anything behind or break the engine.
 	if n := len(eng.Modules()); n != 1 { // dynamic-import registered fine
 		t.Errorf("%d modules registered, want 1", n)
 	}
@@ -415,7 +415,7 @@ func TestModuleErrors(t *testing.T) {
 	}
 }
 
-// failingView fails when it sees an order with status "boom" (throw) or "spin" (loop).
+// failingView throws on an order with status "boom" and loops forever on "spin".
 const failingView = `
 import { filter, sumBy } from "ivm"
 export default ({ source }) => ({
@@ -442,7 +442,7 @@ func TestStepFailureAndTimeout(t *testing.T) {
 			must(t, err)
 			must(t, eng.Apply(ctx, Batch{Offset: "1", Changes: []Change{Upsert("orders", `{"id":1,"status":"paid"}`)}}))
 			t0 := time.Now()
-			// The batch succeeds: a module failure is the module's, not the batch's.
+			// Apply still succeeds. Only the module fails.
 			must(t, eng.Apply(ctx, Batch{Offset: "2", Changes: []Change{Upsert("orders", `{"id":2,"status":"`+kind+`"}`)}}))
 			if d := time.Since(t0); kind == "spin" && d > 2*time.Second {
 				t.Errorf("timeout took %v", d)
@@ -475,12 +475,12 @@ func TestStepFailureAndTimeout(t *testing.T) {
 			if _, err := eng.Subscribe("fragile/byStatus", SubscribeOptions{}); err == nil {
 				t.Error("subscribed to a failed output")
 			}
-			// The other module saw both batches and keeps going; so does the VM.
+			// The other module got both batches and the VM still works.
 			must(t, eng.Apply(ctx, Batch{Offset: "3", Changes: []Change{Upsert("orders", `{"id":3,"status":"paid"}`)}}))
 			if got := snapshotMap(t, eng, "sturdy/byStatus"); got[`"paid"`] != `{"n":2}` || got[`"`+kind+`"`] != `{"n":1}` {
 				t.Errorf("sturdy: %v", got)
 			}
-			// A failed module can be registered again; it hydrates from the current rows.
+			// Registering the failed module again hydrates it from the current rows.
 			must(t, eng.Apply(ctx, Batch{Changes: []Change{Delete("orders", "2")}}))
 			_, err = eng.Register(ctx, Module{ID: "fragile", Code: failingView})
 			must(t, err)
@@ -506,7 +506,7 @@ func TestRegisterTimeoutAndReplaceFailure(t *testing.T) {
 	if !errors.As(err, &me) || me.Phase != "hydrate" || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("err %v", err)
 	}
-	// The Register context bounds hydration too.
+	// The Register context limits hydration too.
 	cctx, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
 	defer cancel()
 	eng2 := newTestEngine(t, Options{})
@@ -515,7 +515,7 @@ func TestRegisterTimeoutAndReplaceFailure(t *testing.T) {
 		t.Fatal("no error")
 	}
 
-	// A replacement that fails leaves the old version running.
+	// If a replacement fails, the old version keeps running.
 	_, err = eng.Register(ctx, Module{ID: "v", Code: countView})
 	must(t, err)
 	sub, err := eng.Subscribe("v/byStatus", SubscribeOptions{})
@@ -531,7 +531,7 @@ func TestRegisterTimeoutAndReplaceFailure(t *testing.T) {
 	if ev := <-sub.Events(); ev.Kind != Changes {
 		t.Errorf("event %v", ev.Kind)
 	}
-	// A replacement that drops an output closes its subscribers.
+	// Subscribers to an output the new version drops get Closed.
 	_, err = eng.Replace(ctx, Module{ID: "v", Code: `export default ({ source }) => ({ other: source("orders") })`})
 	must(t, err)
 	if ev := <-sub.Events(); ev.Kind != Closed {
@@ -570,7 +570,7 @@ func TestBackpressure(t *testing.T) {
 	if n != 5 {
 		t.Errorf("%d events after Close, want 5", n)
 	}
-	// Closing the engine closes subscribers with Closed.
+	// Closing the engine sends Closed to subscribers.
 	sub, err := eng.Subscribe("c/byStatus", SubscribeOptions{Snapshot: true})
 	must(t, err)
 	if ev := <-sub.Events(); ev.Kind != Reset || len(ev.Rows) != 5 {
@@ -629,8 +629,8 @@ export default ({ source }) => {
 	if !strings.Contains(got, `INFO hello {"a":1} [2]`) || !strings.Contains(got, "WARN careful") {
 		t.Errorf("logs %q", got)
 	}
-	// A Go panic in a host function surfaces as a JavaScript exception, which the view can
-	// catch, instead of unwinding the engine.
+	// A panic in a host function should turn into a JS exception the view can catch, rather
+	// than taking down the engine.
 	_, err = eng.Register(ctx, Module{ID: "panics", Code: `
 export default ({ source }) => {
   let caught = ""
@@ -665,7 +665,7 @@ export default ({ source }) => ({ o: source("orders").pipe(map(([k, o]) => [k, {
 	}
 }
 
-// TestConcurrentEngines runs engines in parallel (run with -race): each has its own VM.
+// TestConcurrentEngines runs several engines in parallel. Run it with -race.
 func TestConcurrentEngines(t *testing.T) {
 	ctx := context.Background()
 	var wg sync.WaitGroup

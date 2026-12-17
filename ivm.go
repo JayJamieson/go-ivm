@@ -7,13 +7,14 @@
 // keeps the outputs materialized by key, so callers can take snapshots or subscribe to
 // upserts and deletes.
 //
-// JavaScript runs on ekuma, a pure-Go interpreter: no cgo, no Node.js. One Engine is one VM on
-// one goroutine; all methods are safe for concurrent use and queue onto that goroutine. Run
-// several engines (for example one per tenant) for parallelism.
+// JavaScript runs on ekuma, a pure-Go interpreter, so there's no cgo or Node.js involved.
+// Each Engine is one VM running on one goroutine. Methods are safe for concurrent use and
+// queue work onto that goroutine. For parallelism, run several engines, e.g. one per tenant.
 //
-// With a [Store], the engine persists source rows, the stream offset and the module registry,
-// never the views: on start it reloads the rows and re-registers the modules, which rebuilds
-// every view, and [Engine.Offset] tells the caller where to resume its change stream.
+// With a [Store], the engine persists source rows, the stream offset and the module
+// registry. Views aren't persisted. On start the engine reloads the rows and re-registers the
+// modules, which rebuilds every view, and [Engine.Offset] says where to resume the change
+// stream.
 package ivm
 
 import (
@@ -25,8 +26,8 @@ import (
 	"time"
 )
 
-// Source declares an input collection. Key names the top-level field of each row that
-// identifies it; its value must be a string or a number.
+// Source declares an input collection. Key is the top-level field that identifies a row,
+// and its value must be a string or a number.
 type Source struct {
 	Name string
 	Key  string
@@ -41,17 +42,17 @@ type Options struct {
 	// module is registered with its Code and imports only "ivm".
 	ViewsRoot fs.FS
 
-	// Store persists sources, the offset and the module registry. Nil keeps everything in
-	// memory; the caller then re-feeds a snapshot of its sources after a restart.
+	// Store persists sources, the offset and the module registry. If nil, everything is kept
+	// in memory and the caller has to re-feed its sources after a restart.
 	Store Store
 
-	// StepTimeout bounds one module's work on one batch. A module that exceeds it fails;
-	// other modules continue. Zero means 5 s; a negative value disables the limit.
+	// StepTimeout limits how long one module can spend on one batch. A module that goes over
+	// fails and the others carry on. Zero means 5s and a negative value means no limit.
 	StepTimeout time.Duration
 
-	// RegisterTimeout bounds registering a module (loading, defining and hydrating it), on
-	// top of the Register or Replace context; on start it bounds each stored module's
-	// rebuild. Zero means no limit beyond the context.
+	// RegisterTimeout limits loading, defining and hydrating a module, in addition to the
+	// Register or Replace context. On start it applies to each stored module's rebuild.
+	// Zero means only the context applies.
 	RegisterTimeout time.Duration
 
 	// Logger receives console output from view modules and engine notices.
@@ -59,14 +60,14 @@ type Options struct {
 	Logger *slog.Logger
 }
 
-// Module is a view module to register. Give Code, Path or both:
-//   - Code only: the module's source; relative imports resolve from the root of ViewsRoot.
-//   - Path only: a file under ViewsRoot.
-//   - both: Code is the source of the file at Path, which anchors relative imports.
+// Module is a view module to register. Set Code, Path or both:
+//   - Code only: relative imports resolve from the root of ViewsRoot.
+//   - Path only: the file is read from ViewsRoot.
+//   - Both: Code is used as the contents of the file at Path.
 //
-// The registered files (the module and everything it imports relatively) are captured at
-// registration and persisted with the module, so a restart rebuilds exactly what was
-// registered. Use [Engine.Replace] to deploy new code.
+// The module and everything it imports are captured when it's registered and saved with
+// it, so a restart rebuilds the same code even if ViewsRoot changes. Use [Engine.Replace] to
+// deploy new code.
 type Module struct {
 	// ID names the module; outputs are "<ID>/<output>". If empty, the module's
 	// `export const id` is used, then the base name of Path.
@@ -102,8 +103,8 @@ func (o Op) MarshalText() ([]byte, error) { return []byte(o.String()), nil }
 type Change struct {
 	Source string
 	Op     Op
-	// Key identifies the row to delete: the string form of its key, as JavaScript's String()
-	// gives it ("42" for the number 42). Upserts take the key from Row.
+	// Key identifies the row to delete, as the key's string form (what JavaScript's String()
+	// gives, so "42" for the number 42). Upserts read the key from Row.
 	Key string
 	// Row is the new row, a JSON object, for upserts.
 	Row json.RawMessage
@@ -132,11 +133,11 @@ func Delete(source, key string) Change {
 	return Change{Source: source, Op: OpDelete, Key: key}
 }
 
-// Batch is a set of changes applied atomically, tagged with the position in the caller's
-// change stream that it brings the engine to. An empty Offset keeps the previous one.
+// Batch is a set of changes applied atomically. Offset is the caller's position in its
+// change stream after this batch. An empty Offset keeps the previous one.
 //
-// Producers should batch for 50–250 ms or a few hundred rows: the cost of a batch is mostly
-// per batch and per module, not per row.
+// Most of the cost is per batch and per module rather than per row, so it's worth batching
+// changes for 50-250ms or a few hundred rows.
 type Batch struct {
 	Offset  string
 	Changes []Change
@@ -147,9 +148,9 @@ type Row struct {
 	// Key is the JSON text of the output key (a string or a number).
 	Key json.RawMessage `json:"key"`
 	Row json.RawMessage `json:"row"`
-	// Index is the fractional index of the row in ordered outputs (topK, groupedTopK,
-	// orderBy, groupedOrderBy): rows sort by comparing Index as bytes. Empty otherwise.
-	// Labels are not stable across restarts or replacements, only the order they define.
+	// Index is the row's fractional index in ordered outputs (topK, groupedTopK, orderBy,
+	// groupedOrderBy), and is empty otherwise. Rows sort by comparing Index as bytes. The
+	// labels change across restarts and replacements but the order they give doesn't.
 	Index string `json:"index,omitempty"`
 }
 
@@ -166,8 +167,8 @@ type Snapshot struct {
 	Output  string
 	Offset  string
 	Indexed bool
-	// Rows are sorted by Index for ordered outputs, and by key otherwise (numbers first,
-	// numerically, then strings).
+	// Rows are sorted by Index for ordered outputs. Other outputs are sorted by key, with
+	// numbers first.
 	Rows []Row
 }
 
@@ -177,16 +178,16 @@ type EventKind uint8
 const (
 	// Changes carries the output's changes from one batch.
 	Changes EventKind = iota + 1
-	// Reset replaces everything the subscriber knows: Rows is the whole output. It starts a
-	// subscription with SubscribeOptions.Snapshot, and follows a module replacement.
+	// Reset carries the whole output in Rows and replaces whatever the subscriber had. It's
+	// sent first when SubscribeOptions.Snapshot is set, and after a module is replaced.
 	Reset
-	// Resync means the subscriber fell behind and was detached: take a new subscription.
+	// Resync means the subscriber fell behind and was dropped. Subscribe again to continue.
 	// The channel is closed after it.
 	Resync
 	// Failed means the module failed; Err says why. The channel is closed after it.
 	Failed
-	// Closed means the output went away: the module was unregistered or replaced by a
-	// version without it, or the engine closed. The channel is closed after it.
+	// Closed means the output is gone, because the module was unregistered, replaced by a
+	// version without it, or the engine was closed. The channel is closed after it.
 	Closed
 )
 
@@ -220,11 +221,11 @@ type Event struct {
 
 // SubscribeOptions configures a subscription.
 type SubscribeOptions struct {
-	// Buffer is how many events may wait unread. A subscriber that falls further behind is
-	// detached with a Resync event; Apply never waits for subscribers. Zero means 64.
+	// Buffer is how many unread events can queue up before the subscriber is dropped with a
+	// Resync event. Apply never waits on subscribers. Zero means 64.
 	Buffer int
-	// Snapshot starts the subscription with a Reset event holding the current rows, taken
-	// atomically with the subscription, so no change is missed or seen twice.
+	// Snapshot sends the current rows as a Reset event first. It's taken under the same lock
+	// as the subscription, so no change is missed or delivered twice.
 	Snapshot bool
 }
 
@@ -289,9 +290,8 @@ type Stats struct {
 	Sources map[string]int         `json:"sources"` // rows per source
 	Modules map[string]ModuleStats `json:"modules"`
 	Outputs map[string]int         `json:"outputs"` // rows per output
-	// HeapAlloc is the Go heap in use by the whole process (runtime.MemStats), which holds
-	// every engine's VM. ekuma has no per-VM accounting; bound memory per process with
-	// GOMEMLIMIT or a cgroup.
+	// HeapAlloc is the Go heap for the whole process, which includes every engine's VM.
+	// ekuma can't account memory per VM, so limit it per process with GOMEMLIMIT or a cgroup.
 	HeapAlloc uint64 `json:"heapAlloc"`
 }
 
@@ -320,7 +320,7 @@ var (
 	ErrUnknownModule = errors.New("ivm: unknown module")
 	// ErrModuleExists is returned by Register for a live module; use Replace.
 	ErrModuleExists = errors.New("ivm: module already registered")
-	// ErrBroken is wrapped by errors after the engine lost consistency between its store and
-	// its VM; the engine must be closed and reopened (which rebuilds from the store).
+	// ErrBroken means the engine's VM no longer matches its store. Close and reopen the
+	// engine to rebuild from the store.
 	ErrBroken = errors.New("ivm: engine broken")
 )

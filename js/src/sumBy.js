@@ -1,14 +1,14 @@
-// sumBy: running totals per group. It keeps one accumulator per group, never the input rows, so
-// memory is O(groups) and a change costs O(fields): += multiplicity * value. db-ivm's groupBy
-// stores every input row and rescans the whole group on each change.
+// sumBy keeps a running total per group instead of storing the input rows, so memory is
+// O(groups) and each change costs O(fields). db-ivm's groupBy stores every row and rescans
+// the whole group on each change.
 //
-// Only invertible aggregates fit (sums and counts; derive averages from them).
+// It only works for invertible aggregates like sums and counts. Averages can be derived
+// from those.
 //
-// Totals are exact: each is kept as a sum of non-overlapping floats (Shewchuk's algorithm, as in
-// Python's math.fsum) and emitted correctly rounded. So a total never drifts, however many
-// updates it absorbs, and it depends only on the current rows, not on the order of changes: a
-// view rebuilt after a restart holds the same numbers, bit for bit. A plain running += would
-// drift (69051.64 becomes 69051.64000000007) and differ from its own rebuild.
+// Totals are kept as exact sums (Shewchuk's algorithm, the one Python's math.fsum uses) and
+// only rounded on output. A plain running sum drifts, e.g. 69051.64 ends up as
+// 69051.64000000007, and then a view rebuilt after a restart doesn't match the old one.
+// Exact sums only depend on the current rows, not the order the changes came in.
 import { DifferenceStreamWriter, MultiSet, StreamBuilder, UnaryOperator } from './dbivm.js'
 
 class SumByOperator extends UnaryOperator {
@@ -34,7 +34,7 @@ class SumByOperator extends UnaryOperator {
     for (const message of this.inputMessages()) {
       for (const [row, mult] of message.getInner()) {
         const key = this.#keyFn(row)
-        // Primitive keys group as themselves; objects and arrays by their JSON text.
+        // Objects and arrays are grouped by their JSON.
         const gk = key !== null && typeof key === 'object' ? JSON.stringify(key) : key
         let g = this.#groups.get(gk)
         if (g === undefined) {
@@ -70,8 +70,8 @@ class SumByOperator extends UnaryOperator {
   }
 }
 
-// addExact adds x to the exact sum held in partials: non-overlapping floats in increasing
-// magnitude (Shewchuk). Sums of integers and of short decimals keep one or two partials.
+// addExact adds x to the exact sum held in p, a list of non-overlapping floats in increasing
+// magnitude. Sums of integers or short decimals usually need only one or two.
 function addExact(p, x) {
   let i = 0
   for (let j = 0; j < p.length; j++) {
@@ -90,8 +90,8 @@ function addExact(p, x) {
   p.push(x)
 }
 
-// roundExact returns the exact sum in partials, correctly rounded (half to even): a function of
-// the sum alone, whatever partials represent it.
+// roundExact returns the exact sum correctly rounded (half to even). The result doesn't
+// depend on how the partials were built up.
 function roundExact(p) {
   let n = p.length
   if (n === 0) return 0
@@ -112,8 +112,8 @@ function roundExact(p) {
   return hi === 0 ? 0 : hi // no -0
 }
 
-// sumBy(keyFn, fields) maps a stream of rows to [groupKey, { field: total, ... }].
-// db-ivm's unaryOperator helper is internal, so this wires the operator the same way.
+// sumBy(keyFn, fields) maps rows to [groupKey, { field: total, ... }]. db-ivm doesn't export
+// its unaryOperator helper, so the operator is wired up by hand.
 export function sumBy(keyFn, fields) {
   if (typeof keyFn !== 'function') throw new TypeError('sumBy: keyFn must be a function')
   if (fields === null || typeof fields !== 'object') throw new TypeError('sumBy: fields must be an object of functions')

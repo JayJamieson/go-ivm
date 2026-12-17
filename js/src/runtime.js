@@ -1,10 +1,10 @@
-// The go-ivm runtime: the operators that view modules import from "ivm", the source store, and
-// the per-module graphs. The Go engine drives it through globalThis.__ivm with JSON strings, one
-// call per batch and module, never one per row.
+// Runtime for go-ivm. It provides the operators views import from "ivm", the source store
+// and a db-ivm graph per module. The Go engine calls it through globalThis.__ivm and passes
+// JSON strings once per batch and module, not per row.
 import * as D from './dbivm.js'
 import { sumBy } from './sumBy.js'
 
-// ---- console: the only host facility views get (no timers, no I/O) ----
+// console is all views get from the host. There are no timers or I/O.
 
 const show = (v) => {
   if (typeof v === 'string') return v
@@ -19,9 +19,7 @@ const show = (v) => {
 const logAt = (level) => (...args) => globalThis.__ivmHost.log(level, args.map(show).join(' '))
 globalThis.console = { log: logAt('info'), info: logAt('info'), debug: logAt('debug'), warn: logAt('warn'), error: logAt('error') }
 
-// ---- the "ivm" module that views import ----
-
-// Outputs whose values are [row, fractionalIndex]; the engine materializes them with the index.
+// Streams whose values are [row, fractionalIndex]. Go stores the index with the row.
 const indexedStreams = new WeakSet()
 const indexed = (op) => (stream) => {
   const out = op(stream)
@@ -54,10 +52,8 @@ const exportsForViews = {
   rekey,
 }
 
-// ---- sources: the current row per key ----
-
 // sources[i] = { name, key, rows: Map<keyString, [key, row]>, diffs: [[[key, row], mult], ...] }.
-// The stored tuple is the stream element itself, so a retraction reuses the inserted object.
+// The stored tuple is what gets sent down the stream, so a retraction reuses the same object.
 let sources = []
 const sourceIndex = new Map()
 
@@ -66,15 +62,15 @@ function init(sourcesJSON) {
   sources.forEach((s, i) => sourceIndex.set(s.name, i))
 }
 
-// load bulk-inserts rows on start, before any module exists: [[keyString, row], ...].
+// load bulk-inserts [[keyString, row], ...] on start, before any module is registered.
 function load(si, rowsJSON) {
   const src = sources[si]
   const keyField = src.key
   for (const [k, row] of JSON.parse(rowsJSON)) src.rows.set(k, [row[keyField], row])
 }
 
-// apply turns a batch into diffs: an upsert retracts the old row and inserts the new one, a
-// delete retracts. batchJSON is [[sourceIndex, keyString, row | null], ...].
+// apply turns a batch of [[sourceIndex, keyString, row | null], ...] into diffs. An upsert
+// retracts the old row and inserts the new one, and a delete just retracts.
 function apply(batchJSON) {
   for (const [si, k, row] of JSON.parse(batchJSON)) {
     const src = sources[si]
@@ -96,12 +92,10 @@ function endBatch() {
 
 const sizes = () => JSON.stringify(sources.map((s) => s.rows.size))
 
-// ---- modules: one db-ivm graph each ----
-
 const modules = new Map()
 const OUTPUT_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/
 
-// define runs a view's default export once to build its graph, and validates the result.
+// define calls a view's default export to build its graph and checks what it returns.
 function define(id, fn) {
   if (typeof fn !== 'function') throw new TypeError('the module must export a default function')
   const graph = new D.D2()
@@ -140,7 +134,7 @@ function define(id, fn) {
   return JSON.stringify({ sources: [...inputs.keys()].map((si) => sources[si].name), outputs: mod.outputs })
 }
 
-// collect queues an output message as [outputIndex, key, multiplicity, index | null, row].
+// collect queues each output diff as [outputIndex, key, multiplicity, index | null, row].
 function collect(mod, name, oi, isIndexed, message) {
   const pending = mod.pending
   for (const [kv, mult] of message.getInner()) {
@@ -165,7 +159,7 @@ function preview(v) {
   }
 }
 
-// flush returns the module's queued output changes as JSON, or "" when there are none.
+// flush returns the queued output diffs as JSON, or "" if there aren't any.
 function flush(mod) {
   if (mod.pending.length === 0) return ''
   const p = mod.pending
@@ -187,7 +181,7 @@ function hydrate(id) {
   return flush(mod)
 }
 
-// step runs a module's graph over the current batch's diffs.
+// step feeds the current batch's diffs through a module's graph.
 function step(id) {
   const mod = modules.get(id)
   let any = false

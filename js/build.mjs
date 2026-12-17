@@ -1,11 +1,10 @@
-// Builds ../bundle/ivm.js, the runtime the Go package embeds: @tanstack/db-ivm plus go-ivm's
-// operators, source store and graph driver (src/runtime.js), as one IIFE script that sets
-// globalThis.__ivm.
+// Builds ../bundle/ivm.js, the script the Go package embeds. It bundles @tanstack/db-ivm and
+// src/runtime.js into one IIFE that sets globalThis.__ivm.
 //
 //   cd js && npm ci --ignore-scripts && node build.mjs
 //
-// The output is committed, so building the Go package never needs Node. The build is
-// reproducible: versions are pinned in package-lock.json and the banner records them.
+// The output is committed so building the Go package doesn't need Node. Versions are pinned
+// in package-lock.json and written into the banner.
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
 import * as esbuild from 'esbuild'
@@ -19,9 +18,9 @@ await esbuild.build({
   format: 'iife',
   platform: 'neutral',
   target: 'es2024',
-  // production strips db-ivm's development-only oracle probes.
+  // production strips db-ivm's development-only checks.
   define: { 'process.env.NODE_ENV': '"production"' },
-  // Readable output: stack traces from view code point into it.
+  // Not minified, so stack traces through db-ivm stay readable.
   minify: false,
   legalComments: 'eof',
   logLevel: 'warning',

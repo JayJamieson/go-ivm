@@ -1,201 +1,118 @@
-# Decisions
+# Design decisions
 
-These are the choices made while building go-ivm. Some answer the open questions in the
-design handoff. Others change the spec where implementing it showed something better. Each
-entry gives the decision, then why.
+Notes on choices made while building go-ivm. Several of them change the original design,
+and the reason is given for each.
 
-## Open questions, resolved
+## Hydrating a new module blocks batches
 
-### 1. Runtime hydration runs in place, between batches
+`Register` and `Replace` load the new module on the engine goroutine, so any `Apply` calls
+wait until they finish.
 
-`Register` and `Replace` hydrate on the engine goroutine. A batch that arrives meanwhile
-waits; reads do not.
+The alternatives were worse. Hydrating on a separate engine and handing the result over
+doesn't work, because ekuma values belong to their VM and a graph can't move between VMs.
+Hydrating in slices between batches is possible, but you have to track which keys have
+already been sent so that later diffs only go to those. That adds a half-hydrated state and
+a lot of bookkeeping. With `sumBy` views, hydrating 110k rows takes about half a second, so
+I left it out for now.
 
-- **A scratch engine can't hand over a graph.** ekuma values belong to their VM, so a graph
-  built in one VM can't move to another. Hydrating elsewhere would cost a second copy of
-  every source row, and the graph would still have to be built in the target VM.
-- **Hydrating in slices is possible, but not worth it in v1.** It would feed source rows in
-  chunks between batches, and forward a batch's diffs only for keys already sent. That
-  needs a partially-hydrated state, per-key bookkeeping and a third timeout. With the
-  recommended pipeline shape, hydrating 110k rows takes about 0.5 s (see the README), so the
-  stall is short.
-- **Mitigations:**
-  - Outputs are materialized in Go (decision 6), so `Snapshot`, `Subscribe`, `Stats`,
-    `Offset` and `Modules` never wait for the engine goroutine, even during a long hydrate.
-  - `RegisterTimeout` and the `Register` context bound the stall.
-- **Revisit if** a deployment hydrates for seconds while needing sub-second batch latency. In
-  that case, hydrate in slices, as sketched above.
+Reads aren't affected, because outputs live in Go (see below). `RegisterTimeout` and the
+`Register` context limit how long a hydrate can take. If long hydrates become a problem,
+slicing is the next step.
 
-### 2. Graphs don't share streams; modules share source rows
+## Modules don't share graphs
 
-- db-ivm closes a graph at `finalize()`, so operators can't be added to another module's
-  graph. Each module therefore owns its graph and its indexes.
-- What is shared: the **source store** holds one `[key, row]` tuple per row, and every
-  graph receives that same tuple object.
-  - Nothing is copied per module.
-  - A retraction reuses the stored tuple, so db-ivm's indexes match it cheaply.
-- Views that need a shared intermediate (for example a per-customer total feeding several
-  outputs) should be **one module with several outputs**. They then share one graph.
+db-ivm won't add operators to a graph after `finalize()`, so each module has its own graph.
+What modules do share is the source data. Each row is stored once in the VM, and every graph
+gets the same object. If several views need the same intermediate result, put them in one
+module with several outputs.
 
-### 3. JSON at the boundary stays; snapshots don't cross it
+## Outputs live in Go
 
-- Outputs live in Go maps, so `Snapshot` is a Go copy and sort: it never touches the VM.
-- Only changes cross the boundary: one `JSON.stringify` per module per batch, and one
-  `JSON.parse` per batch for the input.
-- Hydrating a module with a huge output crosses once, as one string. That's fine at the tested
-  sizes. Chunked hydration output is a contained change if it ever isn't.
-- There is no streaming snapshot API in v1. `Snapshot` returns a slice, and
-  `SubscribeOptions{Snapshot: true}` gives snapshot plus changes atomically.
+Originally the VM was going to keep the materialized outputs. Instead, JavaScript just
+collects each batch's output diffs and Go keeps the current rows. This means `Snapshot` and
+`Subscribe` never have to wait for the VM, and Go maps are a lot cheaper than JS objects on
+an interpreter. The only things that cross the boundary are one JSON string per batch going
+in and one per module coming out.
 
-### 4. Outputs don't declare schemas
+Go groups the diffs by key and checks that each key ends up with a single row. It compares
+rows by their JSON. A retraction can serialize the same row with its properties in a
+different order, so before reporting a violation it compares again on a normalised form.
 
-- Rows are opaque JSON for Go to decode as it likes.
-- The engine enforces the contract that it needs, and fails the module with a message that
-  names the output and key when it is broken:
-  - every output element is a `[key, row]` pair;
-  - the key is a string or a number;
-  - each key holds exactly one row after every batch.
-- Schemas could come later as an optional `export const schemas`, without breaking modules.
+## Go handles persistence
 
-### 5. ekuma v0.5.2
+`Apply` checks each row and pulls out its key in Go, then writes the batch and its offset to
+SQLite in one transaction before the VM sees it. If the write fails, nothing has changed.
+Once it succeeds, the batch always reaches the VM. If updating the VM's rows ever fails
+after that, the engine marks itself broken, and reopening it rebuilds everything from the
+store.
 
-- It is the current release, and every prototype was validated on it.
-- v0.6.0-alpha would bring API churn and no feature that go-ivm needs.
+The earlier prototypes exposed SQLite to JavaScript. That isn't needed here, because Go
+already has the row JSON. On startup Go sends the stored rows to the VM in chunks of 20k.
 
-## Changes to the spec
+## Views only get console
 
-### 6. Outputs are materialized in Go, not in the VM
+The VM has no timers, file system or network, which keeps views pure. `Date.now()` is
+frozen at 0 and `Math.random()` is seeded. That doesn't make using them correct, but at
+least a rebuild gives the same result.
 
-The spec had the VM own the materialized outputs. Here, JavaScript only collects each batch's
-output diffs, as `[output, key, multiplicity, index, row]`. Go consolidates them per key and
-keeps the current rows. This has several benefits:
+db-ivm only touches `File` behind a `typeof` check, so the bundle doesn't need any Node
+shims. It's parsed once per process and shared between engines.
 
-- Reads never wait for the engine goroutine (decision 1).
-- Go maps of byte slices are far cheaper than JavaScript objects on an interpreter.
-- Consolidation compares rows by their JSON text. If a retraction serializes a row with its
-  properties in another order, the engine falls back to a canonical form before declaring a
-  violation.
+## `sumBy` keeps exact totals
 
-### 7. Go owns durability and key extraction; there is no JavaScript SQLite binding
+A running `+=` total drifts. In testing, 69051.64 became 69051.64000000007, and a view
+rebuilt after a restart didn't match the one it replaced. `sumBy` keeps each total as an
+exact sum of floats (Shewchuk's algorithm, the one behind Python's `math.fsum`) and rounds
+it once on output. The result depends only on the current rows, not the order the changes
+arrived in, so restarts give the exact same numbers. It costs a couple of extra float
+operations per field and didn't make a measurable difference in the benchmarks.
 
-- `Apply` validates each row and extracts its key in Go, without decoding the rest of the row.
-- It commits rows plus offset in one SQLite transaction (WAL, `synchronous=NORMAL`) **before**
-  the VM sees the batch.
-- If the commit fails, nothing changed. Once it succeeds, the batch always reaches the VM: a
-  cancelled context no longer stops it.
-- If the VM's source store ever fails to apply a committed batch, the engine marks itself
-  `ErrBroken`. Reopening it rebuilds from the store.
-- On start, Go streams rows into the VM in chunks of 20k per host call.
-- This means the JavaScript-facing SQLite binding from the prototypes is not needed.
+## The module registry stores every file
 
-### 8. The host is minimal: console only
+When a module is registered, the engine saves its entry file and every file it imported, not
+just its ID and code. A restart rebuilds exactly what was registered, even if the views
+directory has changed since. Use `Replace` to deploy new code.
 
-- Views get `console`. They get no timers, no fs and no network, so purity is enforced by
-  what is absent.
-- `Date.now()` is frozen at the epoch, and `Math.random()` is seeded. An accidental use is
-  wrong, but it stays reproducible across rebuilds.
-- `File`/`Blob` are not added: db-ivm guards its one use with `typeof File`, and only its test
-  suite needed them.
-- The bundle has no Node shims or injects, which saves the ~65 ms parse they cost.
-- The bundle is parsed once per process (`ParseUnboundScript`) and bound per VM.
+## Keys
 
-### 9. `sumBy` totals are exact
+`Source.Key` is a top-level field whose value must be a string or a number. Rows are matched
+by the key's string form, the way JavaScript's `String()` would print it, so
+`Delete("orders", "42")` removes the row with numeric id 42. Streams still carry the original
+value, so numeric keys can be joined to numeric foreign keys.
 
-The spec asked for running totals in O(groups) memory and O(1) per change. A plain `+=` drifts
-(69051.64 becomes 69051.64000000007). Worse, a view rebuilt on restart then differs from the
-live one, which broke "restart rebuilds identical views".
+## Subscriptions
 
-- Each total is kept as Shewchuk partials (the algorithm behind Python's `math.fsum`) and
-  emitted correctly rounded.
-- The result is then a function of the current rows alone, not of the order of changes.
-  Totals never drift, and restarts are bit-identical.
-- Cost: one or two extra float operations per field per change. Measured on the scenario,
-  hydration and per-change time stayed at or below the research numbers.
-- A field that yields a non-finite number throws, and the throw names the field.
+`Subscribe` returns an error if the output doesn't exist. With `Snapshot: true` the first
+event is a `Reset` holding the current rows, taken under the same lock as the subscription,
+so nothing is missed. A subscriber that gets `Resync` can use that to start again.
 
-### 10. The registry persists every file a module loaded
+`Resync`, `Failed` and `Closed` are always the last event before the channel closes. The
+channel has one extra slot beyond `Buffer`, so the last event always fits and `Apply` never
+blocks.
 
-The spec persisted each module's "ID, code and options". go-ivm persists the entry file and
-every file it imported relatively, as they were at registration.
+## Failures and timeouts
 
-- A restart rebuilds exactly what was registered, even if `ViewsRoot` changed or is gone.
-- New code is deployed with `Replace`.
+- A module that fails a step is marked failed, but the batch itself still succeeds, because
+  it's already committed and the other modules have processed it.
+- A failed module can be brought back with `Register` or `Replace`.
+- If a saved module can't be rebuilt on startup, it's logged and left failed rather than
+  making `New` fail.
 
-### 11. Keys
+`StepTimeout` defaults to 5s. Without a default, one infinite loop would hang the engine for
+good. `RegisterTimeout` covers loading, defining and hydrating, since all of those run user
+code. ekuma does proper tail calls in modules, so a recursive function can loop forever
+instead of overflowing the stack.
 
-- `Source.Key` names one top-level field. Its value must be a string or a number.
-- Rows are identified by the key's **string form**, as JavaScript's `String()` gives it.
-  `Delete("orders", "42")` deletes the row whose `id` is the number `42`.
-- Streams carry the key's native value, so numeric keys join numeric foreign keys.
+## Smaller choices
 
-### 12. Subscriptions
-
-- `Subscribe` returns an error for an output that isn't live; the spec's sketch had no error
-  return.
-- `SubscribeOptions.Snapshot` starts the subscription with a `Reset` event that holds the
-  current rows. It is taken atomically, so a subscriber that gets `Resync` can resubscribe
-  without a gap or a duplicate.
-- `Resync`, `Failed` and `Closed` are terminal: the channel closes after them.
-- The channel holds one slot beyond `Buffer`, so the terminal event always fits. `Apply` never
-  blocks on a subscriber.
-- Event slices are shared between subscribers, and are read-only.
-
-### 13. Lifecycle details
-
-- `Register` refuses a live module (`ErrModuleExists`).
-- Both `Register` and `Replace` accept a failed module, which is how it comes back.
-- A failed step fails the module, not the batch. `Apply` returns nil, because the batch is
-  committed and the other modules have it.
-- Subscribers of the failed module get `Failed`. `Snapshot` of its outputs explains that the
-  module failed.
-- On start, a stored module that fails to rebuild is logged and left `failed`. It doesn't fail
-  `New`; `Stats`/`Modules` show it.
-- A replaced module keeps its place in the registration order, which is also the order
-  modules step in.
-
-### 14. Timeouts
-
-- `StepTimeout` defaults to 5 s; a negative value disables it. Without a default, one infinite
-  loop in a view would hang the engine forever.
-- The spec's hydrate bound became `RegisterTimeout`, which covers loading, defining and
-  hydrating.
-  - Evaluation and definition run user code too.
-  - In strict-mode modules, ekuma implements proper tail calls, so `const f = () => f()` loops
-    forever instead of overflowing the stack.
-
-### 15. The `ivm` module's exports
-
-- `orderBy` and `groupedOrderBy` are db-ivm 1.0.0-rc.1.7's `orderByWithFractionalIndex` and
-  `groupedOrderByWithFractionalIndex`. That version has no plain `orderBy`.
-- They, `topK` and `groupedTopK` produce **indexed** outputs: rows carry a fractional index,
-  and snapshots sort by it.
-- Indexing is tracked on the stream the operator returns. Piping after it, for example with a
-  `map`, gives a plain output.
-- `groupByOperators` (`sum`, `count`, `avg`, `min`, `max`, `median`, `mode`) is exported too,
-  since `groupBy` is unusable without it.
-
-### 16. Snapshot order
-
-- Indexed outputs sort by index, which is their order.
-- Other outputs sort by key: numbers first, numerically, then strings. This makes snapshots
-  deterministic and comparable across restarts.
-
-### 17. Modules only step for sources they read
-
-A batch that touches only `customers` doesn't run a module that reads only `orders`.
-
-### 18. Imports
-
-The loader resolves these specifiers:
-
-- `"ivm"`, a synthetic module;
-- relative files under the views root (anything leaving it is rejected);
-- JSON files.
-
-Rules:
-
-- Extensionless imports try `.ts`, `.js` and `index.*`.
-- `./x.js` also finds `./x.ts`, matching TypeScript's convention.
-- Imports are only possible during registration. A dynamic `import()` at run time rejects.
-- TypeScript is transpiled in-process by esbuild's Go API (`api.Transform`), which strips
-  types only.
+- `orderBy` and `groupedOrderBy` are db-ivm's `orderByWithFractionalIndex` and
+  `groupedOrderByWithFractionalIndex`, because this version of db-ivm has no plain `orderBy`.
+- `groupByOperators` is exported, since `groupBy` isn't usable without it.
+- Snapshots of unordered outputs are sorted by key, numbers first. That makes them easy to
+  compare.
+- A batch only steps the modules that read one of its sources.
+- Extensionless imports try `.ts`, then `.js`, then `index.*`. An import of `./x.js` also
+  finds `./x.ts`.
+- `import()` only works while a module is being registered.
+- go-ivm stays on ekuma v0.5.2. v0.6.0 is still an alpha and doesn't add anything go-ivm needs.
+- Outputs don't declare schemas. Go gets the rows as JSON and decodes them however it likes.

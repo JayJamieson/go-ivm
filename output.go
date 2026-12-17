@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// output is a materialized output: the current row per key. Guarded by Engine.mu.
+// output holds the current row for each key of a module output. Guarded by Engine.mu.
 type output struct {
 	name    string // "<module>/<output>"
 	indexed bool
@@ -27,7 +27,7 @@ func newOutput(name string, indexed bool) *output {
 	return &output{name: name, indexed: indexed, rows: map[string]*outRow{}, subs: map[*Subscription]struct{}{}}
 }
 
-// entry is one output change from the runtime: [outputIndex, key, multiplicity, index, row].
+// entry is one output diff from the runtime, sent as [outputIndex, key, multiplicity, index, row].
 type entry struct {
 	out   int
 	key   json.RawMessage
@@ -64,9 +64,9 @@ func decodeEntries(s string) ([]entry, error) {
 	return es, nil
 }
 
-// materialize applies a module's output changes to its outputs and returns the row changes
-// per output. Within a run, the multiset of (row, index) per key must consolidate to at most
-// one row with multiplicity 1: outputs are keyed.
+// materialize applies a module's output diffs and returns the resulting changes per output.
+// Once a run's diffs are consolidated, each key must have at most one row, with
+// multiplicity 1. Anything else means the view didn't key its output properly.
 func materialize(outs []*output, es []entry) (map[*output][]RowChange, error) {
 	if len(es) == 0 {
 		return nil, nil
@@ -139,7 +139,7 @@ func materialize(outs []*output, es []entry) (map[*output][]RowChange, error) {
 	return result, nil
 }
 
-// survivor returns the one row left after consolidating counts, or nil if none is.
+// survivor returns the row left after consolidating counts, or nil if there is none.
 func survivor(counts map[string]int, vals map[string]entry) (*entry, error) {
 	var live []string
 	for id, n := range counts {
@@ -154,8 +154,8 @@ func survivor(counts map[string]int, vals map[string]entry) (*entry, error) {
 	if len(live) == 0 {
 		return nil, nil
 	}
-	// Retractions can serialize a row with its properties in another order than the
-	// insertion did. Consolidate again on a canonical form before giving up.
+	// A retraction can serialize a row with its properties in a different order from the
+	// insert, so retry on a canonical form before reporting an error.
 	canon := map[string]int{}
 	cvals := map[string]entry{}
 	for _, id := range live {
@@ -209,7 +209,7 @@ func (o *output) snapshotRows() []Row {
 	return rows
 }
 
-// compareKeys orders numbers numerically before strings, which order by their text.
+// compareKeys sorts numeric keys numerically, ahead of string keys.
 func compareKeys(a, b json.RawMessage) int {
 	an, bn := len(a) > 0 && a[0] != '"', len(b) > 0 && b[0] != '"'
 	switch {
@@ -262,8 +262,8 @@ func (s *Subscription) detach() {
 	close(s.ch)
 }
 
-// send delivers ev without blocking; e.mu must be held. The channel has one slot beyond the
-// buffer, so the final event always fits.
+// send delivers ev without blocking; e.mu must be held. The channel is one slot bigger than
+// the buffer so there's always room for the final event.
 func (s *Subscription) send(ev Event) {
 	if s.closed {
 		return

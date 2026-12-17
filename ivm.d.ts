@@ -1,6 +1,6 @@
-// Types for go-ivm view modules: the "ivm" module and the default export's shape.
-// Reference this file from a tsconfig ("files" or "include") or with
-// /// <reference path="ivm.d.ts" />. The engine strips types itself; this is for editors.
+// Type definitions for go-ivm view modules. Add this file to your tsconfig or reference it
+// with /// <reference path="ivm.d.ts" />. It's only for editors; the engine strips types
+// without checking them.
 
 declare module "ivm" {
   /** A key of a keyed stream or output: compared by value. */
@@ -28,7 +28,7 @@ declare module "ivm" {
   /** The default export: build the graph once and return named outputs of [key, row]. */
   export type View = (ctx: ViewContext) => Record<string, Stream<[Key, unknown]>>
 
-  // ---- db-ivm, unchanged ----
+  // db-ivm operators, unchanged
 
   export function map<I, O>(fn: (value: I) => O): Op<I, O>
   export function filter<T>(fn: (value: T) => boolean): Op<T, T>
@@ -36,7 +36,7 @@ declare module "ivm" {
   export function consolidate<T>(): Op<T, T>
   export function distinct<T extends [unknown, unknown]>(by?: (value: T) => unknown): Op<T, T>
   export function tap<T>(fn: (data: unknown) => void): Op<T, T>
-  /** Recomputes a key's values on every change: prefer sumBy for sums and counts. */
+  /** Recomputes all of a key's values on every change. Use sumBy for sums and counts. */
   export function reduce<K, V, R>(fn: (values: Array<[V, number]>) => Array<[R, number]>): Op<[K, V], [K, R]>
 
   export type JoinType = "inner" | "left" | "right" | "full" | "anti"
@@ -50,7 +50,7 @@ declare module "ivm" {
   }
   /**
    * groupBy emits [JSON key, { ...keyFields, ...aggregates }]. It stores every input row and
-   * rescans the whole group on each change; prefer sumBy for sums and counts.
+   * rescans the group on each change, so use sumBy for sums and counts.
    */
   export function groupBy<T, K extends Record<string, unknown>, A extends Record<string, AggregateFunction<T>>>(
     keyFn: (row: T) => K,
@@ -66,7 +66,7 @@ declare module "ivm" {
     mode<T>(fn?: (row: T) => number): AggregateFunction<T, number>
   }
 
-  // ---- ordered windows: outputs carry a fractional index the engine materializes ----
+  // Ordered windows. Rows in these outputs carry a fractional index.
 
   export interface WindowOptions {
     limit?: number | null
@@ -89,12 +89,12 @@ declare module "ivm" {
     options: WindowOptions & { comparator?: (a: S, b: S) => number; groupKeyFn: (key: K, value: V) => unknown },
   ): Op<[K, V], [K, [V, string]]>
 
-  // ---- go-ivm additions ----
+  // Added by go-ivm
 
   /**
-   * Running totals per group: [groupKey, { field: total }]. O(groups) memory, O(fields) per
-   * change; totals are exact (correctly rounded), so they never drift and do not depend on the
-   * order of changes. Object keys group by their JSON text.
+   * Running totals per group, as [groupKey, { field: total }]. Uses O(groups) memory and
+   * O(fields) work per change. Totals are exact sums, so they don't drift. Object keys are
+   * grouped by their JSON.
    */
   export function sumBy<T, F extends Record<string, (row: T) => number>>(
     keyFn: (row: T) => Key | object,

@@ -1,8 +1,8 @@
-// The scenario's three views as a first draft would write them: join every order to its
-// customer, then groupBy. groupBy keeps every input row and rescans a whole group per change,
-// and the join hashes each order row (more than two orders share a customer key).
-// build(true) (groupby_keyed.js) joins [customerId, [orderId, order]] tuples instead, which
-// db-ivm indexes without hashing the row.
+// The scenario views written the obvious way: join every order to its customer, then use
+// groupBy. groupBy keeps every input row and rescans the group on each change, and the join
+// has to hash order rows because lots of orders share a customer key.
+// build(true) (see groupby_keyed.js) joins [customerId, [orderId, order]] tuples instead,
+// which db-ivm can index without hashing.
 import { filter, groupBy, groupByOperators, join, map, rekey, topK } from "ivm"
 
 const { sum, count } = groupByOperators

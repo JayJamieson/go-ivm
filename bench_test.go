@@ -11,14 +11,14 @@ import (
 	"time"
 )
 
-// Scenario benchmarks, at the research harness's size by default (10k customers, 100k
-// orders; IVM_BENCH_CUSTOMERS and IVM_BENCH_ORDERS override). Run them once each:
+// Benchmarks for the scenario workload. The default size is 10k customers and 100k orders;
+// set IVM_BENCH_CUSTOMERS and IVM_BENCH_ORDERS to change it. Run each one once:
 //
 //	go test -run '^$' -bench Scenario -benchtime 1x
 //
-// Per pipeline (testdata/views/scenario/*.js) they report hydration time, single-change
-// latency (one change per Apply, end to end: validation, JSON, the source store and the graph),
-// throughput with 500-change batches, and the live heap after hydration.
+// For each pipeline in testdata/views/scenario they report hydrate time, latency of
+// single-change batches (timed around Apply, so validation, JSON and the source store are
+// included), throughput with 500-change batches, and the heap after hydrating.
 
 func benchSize() (int, int) {
 	c, o := 10_000, 100_000
@@ -92,8 +92,8 @@ func BenchmarkScenario(b *testing.B) {
 	}
 }
 
-// BenchmarkRestart measures New on a populated SQLite store: read every row, rebuild the
-// sumby views, ready to apply.
+// BenchmarkRestart times New on a populated SQLite store, i.e. reading every row and
+// rebuilding the sumby views.
 func BenchmarkRestart(b *testing.B) {
 	ctx := context.Background()
 	customers, orders := benchSize()

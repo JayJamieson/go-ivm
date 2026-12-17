@@ -1,6 +1,6 @@
-// The scenario's three views with running totals, aggregated before the join: one
-// per-customer total (10k rows) feeds both the top 10 and the per-region totals, so the 100k
-// orders are never joined. This is the recommended shape.
+// The scenario views using sumBy, aggregating before the join. The per-customer totals (10k
+// rows) feed both the top 10 and the per-region totals, so the 100k orders never go through
+// the join.
 import { filter, join, map, sumBy, topK } from "ivm"
 
 export default function scenario({ source }) {

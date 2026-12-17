@@ -1,5 +1,5 @@
-// groupby.js with the join on [customerId, [orderId, order]] tuples: db-ivm's index keeps
-// tuple values under their first element instead of hashing whole rows.
+// Same as groupby.js but joining [customerId, [orderId, order]] tuples. db-ivm indexes tuple
+// values by their first element instead of hashing the whole row.
 import { build } from "./groupby.js"
 
 export default build(true)

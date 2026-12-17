@@ -34,8 +34,7 @@ type vmHost struct {
 	api    ekuma.Value
 	ivmMod *ekuma.Module
 	logger *slog.Logger
-	// load is the module loading in progress (set during registration only); with it nil,
-	// imports fail, so views cannot import at run time.
+	// load is only set while a module is being registered. Outside that, imports fail.
 	load *moduleLoad
 }
 
@@ -45,8 +44,8 @@ func newVMHost(ctx context.Context, logger *slog.Logger) (*vmHost, error) {
 		return nil, fmt.Errorf("ivm: parse runtime: %w", err)
 	}
 	h := &vmHost{vm: new(ekuma.VM), logger: logger}
-	// Views must be deterministic: a frozen clock and a fixed seed keep accidental uses of
-	// Date.now() or Math.random() reproducible across rebuilds.
+	// Views are meant to be deterministic. Freezing the clock and seeding Math.random means
+	// an accidental Date.now() or Math.random() at least gives the same answer on a rebuild.
 	h.vm.SetClock(func() time.Time { return time.Unix(0, 0) })
 	h.vm.SetRandomSource(rand.NewPCG(1, 2))
 	host := map[string]any{
@@ -100,8 +99,8 @@ func newVMHost(ctx context.Context, logger *slog.Logger) (*vmHost, error) {
 	return h, nil
 }
 
-// safeFunc turns a panic in a host function into a JavaScript exception: a Go panic would
-// otherwise unwind through JavaScript, past its try/catch.
+// safeFunc recovers panics in host functions and returns them as errors, which JS sees as
+// exceptions. Without it a Go panic would unwind straight past any try/catch.
 func safeFunc(f ekuma.Func) ekuma.Func {
 	return func(ctx context.Context, this ekuma.Value, args []ekuma.Value) (res any, err error) {
 		defer func() {
@@ -145,9 +144,7 @@ func describe(ctx context.Context, err error) string {
 	return err.Error()
 }
 
-// ---- module loading ----
-
-// moduleLoad is one registration's module graph: the files it may load and the modules made.
+// moduleLoad tracks the files and parsed modules for one registration.
 type moduleLoad struct {
 	id    string
 	root  fs.FS             // where missing files are read from; nil when replaying a record
@@ -184,7 +181,7 @@ func (l *moduleLoad) file(p string) (string, bool, error) {
 	return string(b), true, nil
 }
 
-// module parses (once) the module at p, which must exist in the load.
+// module parses the module at p, caching it for the rest of the registration.
 func (h *vmHost) module(ctx context.Context, l *moduleLoad, p string) (*ekuma.Module, error) {
 	if m := l.mods[p]; m != nil {
 		return m, nil
@@ -229,7 +226,8 @@ func (l *moduleLoad) fail(phase, msg string, err error) *ModuleError {
 	return me
 }
 
-// loadModule is the VM's module loader: "ivm", relative files under the views root, and JSON.
+// loadModule is the VM's module loader. It allows "ivm", relative files under the views
+// root, and JSON.
 func (h *vmHost) loadModule(ctx context.Context, req ekuma.ModuleRequest) (*ekuma.Module, error) {
 	l := h.load
 	if req.Specifier == "ivm" {
@@ -252,7 +250,7 @@ func (h *vmHost) loadModule(ctx context.Context, req ekuma.ModuleRequest) (*ekum
 	if t := req.Attributes["type"]; t != "" && t != "json" {
 		return nil, l.fail("load", fmt.Sprintf("import %q: unsupported import type %q", req.Specifier, t), nil)
 	}
-	// Extensionless imports find .ts or .js files, as TypeScript and bundlers do.
+	// Resolve extensionless imports the way TypeScript and bundlers do.
 	cands := []string{p}
 	if path.Ext(p) == "" {
 		cands = append(cands, p+".ts", p+".js", p+"/index.ts", p+"/index.js")
@@ -276,7 +274,7 @@ func displayPath(p string) string {
 	return p
 }
 
-// transpileTS strips TypeScript types with esbuild, in process.
+// transpileTS strips TypeScript types using esbuild's Go API.
 func transpileTS(name, src string) (string, error) {
 	res := api.Transform(src, api.TransformOptions{
 		Loader:     api.LoaderTS,

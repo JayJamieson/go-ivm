@@ -293,8 +293,8 @@ func (e *Engine) refreshSizes(ctx context.Context) error {
 	return nil
 }
 
-// failedOnStart records a stored module that could not be rebuilt, so Stats shows it and
-// Register or Replace can fix it.
+// failedOnStart records a stored module that couldn't be rebuilt. It shows up in Stats, and
+// Register or Replace can bring it back.
 func (e *Engine) failedOnStart(rec ModuleRecord, err error) {
 	m := &module{id: rec.ID, rec: rec, version: 1}
 	m.view = &moduleView{info: ModuleInfo{ID: rec.ID, State: StateFailed, Version: 1, Err: err}}
@@ -347,12 +347,10 @@ func (e *Engine) shutdown() {
 	e.vm = nil
 }
 
-// ---- registration ----
-
-// Register loads, defines and hydrates a module, then makes its outputs live. It returns
-// once the outputs are materialized. It works the same at startup and while batches are
-// applied (it runs between batches). A module that is already live must be replaced
-// instead; a failed one may be registered again.
+// Register loads, defines and hydrates a module, then makes its outputs live. It returns once
+// the outputs are materialized, and can be called at startup or while batches are being
+// applied (it runs between them). Use Replace for a module that is already live. A failed
+// module can be registered again.
 func (e *Engine) Register(ctx context.Context, m Module) (*ModuleInfo, error) {
 	var info *ModuleInfo
 	err := e.do(ctx, func(ctx context.Context) error {
@@ -363,10 +361,10 @@ func (e *Engine) Register(ctx context.Context, m Module) (*ModuleInfo, error) {
 	return info, err
 }
 
-// Replace hydrates a new version of a live (or failed) module beside the old one and swaps
-// them between batches. Subscribers of outputs that the new version keeps get one Reset
-// event with the new rows; the others get Closed. If the new version fails, the old one keeps
-// running and Replace returns the error.
+// Replace hydrates a new version of a module next to the old one and swaps them between
+// batches. Subscribers to outputs that still exist get a Reset event with the new rows, and
+// subscribers to outputs that were dropped get Closed. If the new version fails, the old one
+// keeps running and Replace returns the error.
 func (e *Engine) Replace(ctx context.Context, m Module) (*ModuleInfo, error) {
 	var info *ModuleInfo
 	err := e.do(ctx, func(ctx context.Context) error {
@@ -397,7 +395,7 @@ func (e *Engine) registerModule(ctx context.Context, m Module, replace bool) (*M
 	return e.install(ctx, rec, &m, replace)
 }
 
-// collect captures a module's entry file as a record; its imports are added while loading.
+// collect builds the record for a module's entry file. Imported files get added while loading.
 func (e *Engine) collect(_ context.Context, m Module) (ModuleRecord, error) {
 	id := m.ID
 	label := id
@@ -436,8 +434,8 @@ func (e *Engine) collect(_ context.Context, m Module) (ModuleRecord, error) {
 	return rec, nil
 }
 
-// install loads, defines and hydrates rec, then swaps it in. src is the Module given by the
-// caller (nil when rebuilding from the store, whose files are complete).
+// install loads, defines and hydrates rec and then swaps it in. src is the caller's Module,
+// or nil when rebuilding from the store (the stored record already has every file).
 func (e *Engine) install(ctx context.Context, rec ModuleRecord, src *Module, replace bool) (*ModuleInfo, error) {
 	label := rec.ID
 	if label == "" {
@@ -465,7 +463,7 @@ func (e *Engine) install(ctx context.Context, rec ModuleRecord, src *Module, rep
 	if err != nil {
 		return nil, err
 	}
-	// The module's ID: given, else `export const id`, else the file name.
+	// Use the given ID, then `export const id`, then the file name.
 	id := rec.ID
 	switch {
 	case id == "" && idExport != "":
@@ -490,7 +488,6 @@ func (e *Engine) install(ctx context.Context, rec ModuleRecord, src *Module, rep
 	rec.ID = id
 	rec.Files = l.files
 
-	// Define the graph.
 	e.nextJS++
 	m := &module{id: id, jsID: fmt.Sprintf("m%d", e.nextJS), rec: rec, version: 1}
 	if old != nil {
@@ -539,7 +536,7 @@ func (e *Engine) install(ctx context.Context, rec ModuleRecord, src *Module, rep
 		m.outs = append(m.outs, newOutput(id+"/"+o.Name, o.Indexed))
 	}
 
-	// Hydrate: every current source row, as one batch.
+	// Hydrate with every current source row in a single batch.
 	t0 := time.Now()
 	out, err := e.vm.call(ctx, "hydrate", m.jsID)
 	var es []entry
@@ -564,7 +561,6 @@ func (e *Engine) install(ctx context.Context, rec ModuleRecord, src *Module, rep
 		}
 	}
 
-	// Swap in, between batches.
 	outNames := make([]string, len(m.outs))
 	for i, o := range m.outs {
 		outNames[i] = o.name
@@ -612,7 +608,7 @@ func (e *Engine) install(ctx context.Context, rec ModuleRecord, src *Module, rep
 	return &res, nil
 }
 
-// evaluate links and runs a module and returns its default export and `id` export.
+// evaluate links and runs a module, returning its default export and its `id` export.
 func (e *Engine) evaluate(ctx context.Context, l *moduleLoad, entry string) (fnVal any, id string, err error) {
 	mod, err := e.vm.module(ctx, l, entry)
 	if err != nil {
@@ -700,7 +696,7 @@ func (e *Engine) Unregister(ctx context.Context, id string) error {
 	})
 }
 
-// failModule takes a module out of service after an error in a step.
+// failModule takes a module out of service after a step error.
 func (e *Engine) failModule(m *module, err error) {
 	e.logger.Error("ivm: module failed", "module", m.id, "err", err)
 	e.vm.call(context.Background(), "drop", m.jsID)
@@ -719,8 +715,6 @@ func (e *Engine) failModule(m *module, err error) {
 	e.mu.Unlock()
 }
 
-// ---- applying batches ----
-
 type preparedBatch struct {
 	offset  string
 	stored  []StoredChange
@@ -728,7 +722,7 @@ type preparedBatch struct {
 	touched []bool // per source
 }
 
-// prepare validates a batch and encodes it, off the engine goroutine.
+// prepare validates and encodes a batch. It runs on the caller's goroutine.
 func (e *Engine) prepare(b Batch) (*preparedBatch, error) {
 	p := &preparedBatch{offset: b.Offset, touched: make([]bool, len(e.opts.Sources))}
 	p.stored = make([]StoredChange, 0, len(b.Changes))
@@ -791,12 +785,12 @@ func (e *Engine) prepare(b Batch) (*preparedBatch, error) {
 
 func appendInt(b []byte, i int) []byte { return strconv.AppendInt(b, int64(i), 10) }
 
-// Apply applies a batch atomically: it persists the rows and offset (with a Store), updates
-// the source rows, steps every module that reads a changed source, updates the outputs and
-// queues one event per changed output. A module that throws or exceeds StepTimeout fails
-// alone. Apply never waits for subscribers.
+// Apply applies a batch atomically. It persists the rows and offset (if there's a Store),
+// updates the source rows, steps every module that reads a changed source, updates the
+// outputs and queues one event per changed output. If a module throws or exceeds
+// StepTimeout, only that module fails. Apply never waits on subscribers.
 //
-// ctx can cancel Apply until the batch is committed; after that the batch completes.
+// Cancelling ctx stops Apply only until the batch is committed. After that it runs to the end.
 func (e *Engine) Apply(ctx context.Context, b Batch) error {
 	p, err := e.prepare(b)
 	if err != nil {
@@ -814,7 +808,7 @@ func (e *Engine) apply(ctx context.Context, p *preparedBatch) (err error) {
 			return fmt.Errorf("ivm: commit batch: %w", err)
 		}
 	}
-	// Committed: from here the batch must reach the VM, whatever the caller's context does.
+	// The batch is committed, so it has to reach the VM even if the caller gives up.
 	defer func() {
 		if p := recover(); p != nil {
 			err = fmt.Errorf("%w: panic while applying a committed batch: %v", ErrBroken, p)
@@ -908,18 +902,16 @@ func touches(m *module, touched []bool) bool {
 	return false
 }
 
-// ---- reading ----
-
-// Offset returns the offset of the last applied batch (after a restart: the last committed
-// one), where the caller's change stream should resume.
+// Offset returns the offset of the last applied batch, which after a restart is the last
+// committed one. Resume the change stream from here.
 func (e *Engine) Offset() string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	return e.offset
 }
 
-// Snapshot returns an output's rows at a batch boundary. It does not wait for the engine
-// goroutine, so it is fast even while a module hydrates.
+// Snapshot returns an output's rows as of the last batch. It doesn't go through the engine
+// goroutine, so it stays fast while a module is hydrating.
 func (e *Engine) Snapshot(ctx context.Context, name string) (*Snapshot, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -943,8 +935,8 @@ func (e *Engine) unknownOutput(name string) error {
 	return fmt.Errorf("%w: %s", ErrUnknownOutput, name)
 }
 
-// Subscribe follows an output's changes. Events arrive in batch order; see [Event] for the
-// kinds. Close the subscription when done.
+// Subscribe returns a subscription to an output's changes. Events arrive in batch order; see
+// [Event] for the kinds. Close the subscription when you're done with it.
 func (e *Engine) Subscribe(name string, opts SubscribeOptions) (*Subscription, error) {
 	if opts.Buffer <= 0 {
 		opts.Buffer = 64
